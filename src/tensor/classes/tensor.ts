@@ -1,3 +1,4 @@
+import { arraysEqual } from '../utils/array'
 import { ones, shapeEquals } from '../utils/factory'
 import { computeDefaultStrides, indexToOffset, numel } from '../utils/indexing'
 
@@ -61,7 +62,7 @@ export class Tensor {
 	}
 
 	isContiguous(): boolean {
-		return true
+		return arraysEqual(computeDefaultStrides(this.shape), this.strides)
 	}
 
 	numel(shape: number[]): number {
@@ -74,5 +75,10 @@ export class Tensor {
 
 	indexToOffset(idxs: number[]) {
 		return indexToOffset(idxs, this.strides, this.offset)
+	}
+
+	contiguous(): Tensor {
+		if (this.isContiguous() === true) return this
+		const tensor = new Tensor([], this.shape, computeDefaultStrides(this.shape), 0)
 	}
 }

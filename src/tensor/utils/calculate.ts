@@ -14,10 +14,6 @@ enum Operation {
 	tanh = 'tanh'
 }
 
-const backwardFns: Record<Operation, (op: Operation, outGrad: Tensor, a: Tensor, b?: Tensor) => void> = {
-	[Operation.sum]: (op: Operation, outGrad: Tensor, a: number, b?: number) => { a.}
-}
-
 function doOperate(op: Operation, a: number, b?: number): number {
 	if (op === Operation.sum) return a + (b || 0)
 	if (op === Operation.sub) return a - (b || 0)
@@ -33,6 +29,43 @@ function doOperate(op: Operation, a: number, b?: number): number {
 	throw new RangeError('Operation unknown')
 }
 
+type BinaryOp = Operation.sum | Operation.sub | Operation.mul | Operation.div
+type UnaryOp = Operation.neg | Operation.exp | Operation.log | Operation.relu | Operation.sigmoid | Operation.tanh
+
+type UnaryGradFn = (g: number, av: number) => number
+type BinaryGradFn = (g: number, av: number, bv: number) => [number, number]
+type GradFns = {
+	[Operation.sum]: BinaryGradFn
+	[Operation.sub]: BinaryGradFn
+	[Operation.mul]: BinaryGradFn
+	[Operation.div]: BinaryGradFn
+	[Operation.neg]: UnaryGradFn
+	[Operation.exp]: UnaryGradFn
+	[Operation.log]: UnaryGradFn
+	[Operation.relu]: UnaryGradFn
+	[Operation.sigmoid]: UnaryGradFn
+	[Operation.tanh]: UnaryGradFn
+}
+
+const grads: GradFns = {
+	[Operation.sum]: (g, av, bv) => [g, g],
+	[Operation.sub]: (g, av, bv) => [g, -g],
+	[Operation.mul]: (g, av, bv) => [g * bv, g * av],
+	[Operation.div]: (g, av, bv) => [g / bv, (-g * av) / (bv * bv)],
+	[Operation.neg]: (g, av) => g * -1,
+	[Operation.exp]: (g, av) => g * Math.exp(av),
+	[Operation.log]: (g, av) => g * (1 / av),
+	[Operation.relu]: (g, av) => (av > 0 ? g : 0),
+	[Operation.sigmoid]: (g, av) => {
+		const s = 1 / (1 + Math.exp(-av))
+		return g * s * (1 - s)
+	},
+	[Operation.tanh]: (g, av) => {
+		const t = Math.tanh(av)
+		return g * (1 - t * t)
+	}
+}
+
 function ensureGrad(t: Tensor): Tensor {
 	if (t.grad === null) {
 		t.grad = zeros(t.shape)
@@ -40,7 +73,7 @@ function ensureGrad(t: Tensor): Tensor {
 	return t.grad
 }
 
-export function binaryOperation(op: Operation, a: Tensor, b: Tensor): Tensor {
+export function binaryOperation(op: BinaryOp, a: Tensor, b: Tensor): Tensor {
 	const shapes = broadcastShapes(a.shape, b.shape)
 	const outShape = shapes[0]
 	const aAligned = shapes[1]
@@ -53,6 +86,10 @@ export function binaryOperation(op: Operation, a: Tensor, b: Tensor): Tensor {
 
 	const aPad = rank - a.strides.length
 	const bPad = rank - b.strides.length
+
+	const outOffsets: number[] = []
+	const aOffsets: number[] = []
+	const bOffsets: number[] = []
 
 	for (let i = 0; i < size; i++) {
 		let outOffset = outTensor.offset
@@ -78,16 +115,34 @@ export function binaryOperation(op: Operation, a: Tensor, b: Tensor): Tensor {
 			t = Math.floor(t / outShape[axis])
 		}
 
+		outOffsets[i] = outOffset
+		aOffsets[i] = aOffset
+		bOffsets[i] = bOffset
+
 		outTensor.data[outOffset] = doOperate(op, a.data[aOffset], b.data[bOffset])
 	}
 
 	outTensor.requiresGrad = a.requiresGrad || b.requiresGrad
 
+	const rule = grads[op]
+
 	if (outTensor.requiresGrad) {
 		outTensor.parents = [a, b]
-		outTensor.backwardFn = (outGrad: Tensor) => {}
+		outTensor.backwardFn = (outGrad: Tensor) => {
+			if (a.requiresGrad && a.grad == null) a.grad = zeros(a.shape)
+			if (b.requiresGrad && b.grad == null) b.grad = zeros(b.shape)
 
-		if (a.grad == null) a.grad = zeros(a.shape)
+			for (let i = 0; i < size; i++) {
+				const g = outGrad.data[outOffsets[i]]
+				const av = a.data[aOffsets[i]]
+				const bv = b.data[bOffsets[i]]
+
+				const [ga, gb] = rule(g, av, bv)
+
+				if (a.requiresGrad) a.grad!.data[aOffsets[i]] += ga
+				if (b.requiresGrad) b.grad!.data[bOffsets[i]] += gb
+			}
+		}
 	}
 
 	return outTensor
@@ -109,7 +164,7 @@ export function mul(a: Tensor, b: Tensor) {
 	return binaryOperation(Operation.mul, a, b)
 }
 
-export function unaryOperation(op: Operation, a: Tensor): Tensor {
+export function unaryOperation(op: UnaryOp, a: Tensor): Tensor {
 	const size = a.shape.reduce((acc, cur) => acc * cur, 1)
 	const outTensor = zeros(a.shape)
 	outTensor.requiresGrad = a.requiresGrad
@@ -117,6 +172,9 @@ export function unaryOperation(op: Operation, a: Tensor): Tensor {
 	const rank = a.shape.length
 
 	const aPad = rank - a.strides.length
+
+	const outOffsets: number[] = []
+	const aOffsets: number[] = []
 
 	for (let i = 0; i < size; i++) {
 		let outOffset = outTensor.offset
@@ -135,7 +193,28 @@ export function unaryOperation(op: Operation, a: Tensor): Tensor {
 			t = Math.floor(t / a.shape[axis])
 		}
 
+		outOffsets[i] = outOffset
+		aOffsets[i] = aOffset
+
 		outTensor.data[outOffset] = doOperate(op, a.data[aOffset])
+	}
+
+	const rule = grads[op]
+
+	if (outTensor.requiresGrad) {
+		outTensor.parents = [a]
+		outTensor.backwardFn = (outGrad: Tensor) => {
+			if (a.grad == null) a.grad = zeros(a.shape)
+
+			for (let i = 0; i < size; i++) {
+				const g = outGrad.data[outOffsets[i]]
+				const av = a.data[aOffsets[i]]
+
+				const ga = rule(g, av)
+
+				a.grad!.data[aOffsets[i]] += ga
+			}
+		}
 	}
 
 	return outTensor
