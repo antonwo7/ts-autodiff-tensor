@@ -1,0 +1,10 @@
+{
+  "devDependencies": {
+    "typescript": "^5.9.3"
+  },
+  "scripts": {
+    "build": "tsc",
+    "script": "node dist/main.js",
+    "script-mlp": "node dist/main-mlp.js"
+  }
+}
