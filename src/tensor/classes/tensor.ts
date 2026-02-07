@@ -1,6 +1,6 @@
 import { arraysEqual } from '../utils/array'
-import { ones, shapeEquals } from '../utils/factory'
-import { computeDefaultStrides, indexToOffset, numel } from '../utils/indexing'
+import { ones, shapeEquals, zeros } from '../utils/factory'
+import { computeDefaultStrides, indexToOffset, iterateIndices, numel } from '../utils/indexing'
 
 export class Tensor {
 	data: Float32Array
@@ -77,8 +77,36 @@ export class Tensor {
 		return indexToOffset(idxs, this.strides, this.offset)
 	}
 
+	copy(): Tensor {
+		const tensor = new Tensor(this.data, this.shape.slice(), this.strides.slice(), this.offset)
+		tensor.data = new Float32Array(this.data)
+		return tensor
+	}
+
 	contiguous(): Tensor {
-		if (this.isContiguous() === true) return this
-		const tensor = new Tensor([], this.shape, computeDefaultStrides(this.shape), 0)
+		if (this.isContiguous() === true) return this.copy()
+
+		const out = zeros(this.shape)
+		out.requiresGrad = this.requiresGrad
+		if (out.requiresGrad) out.parents = [this]
+
+		iterateIndices(this.shape, (idx: number[]) => {
+			const src = indexToOffset(idx, this.strides, this.offset)
+			const dst = indexToOffset(idx, out.strides, out.offset)
+			out.data[dst] = this.data[src]
+		})
+
+		if (out.requiresGrad)
+			out.backwardFn = (outGrad: Tensor) => {
+				if (this.requiresGrad === true && this.grad === null) this.grad = zeros(this.shape)
+
+				iterateIndices(this.shape, (idx: number[]) => {
+					const src = indexToOffset(idx, this.strides, this.offset)
+					const dst = indexToOffset(idx, outGrad.strides, outGrad.offset)
+					this.grad!.data[src] += outGrad.data[dst]
+				})
+			}
+
+		return out
 	}
 }
