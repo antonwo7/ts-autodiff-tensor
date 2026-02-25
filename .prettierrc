@@ -5,5 +5,5 @@
 	"semi": false,
 	"singleQuote": true,
 	"arrowParens": "avoid",
-	"printWidth": 190
+	"printWidth": 140
 }
